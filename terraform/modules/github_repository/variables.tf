@@ -34,11 +34,18 @@ variable "deploy_service" {
   type = string
 }
 
-variable "deploy_workflow" {
-  type = string
+variable "is_frontend" {
+  type    = bool
+  default = false
 }
 
 variable "is_lambda" {
   type    = bool
   default = false
+}
+
+variable "extra_secrets" {
+  description = "Additional repository secrets."
+  type        = map(string)
+  default     = {}
 }

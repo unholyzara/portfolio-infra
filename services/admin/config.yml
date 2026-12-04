@@ -4,6 +4,10 @@ repository-info:
   deployable: true
   visibility: public
 subdomain: admin
+frontend:
+  build_dir: dist
+  node_version: "22"
+  private: true
 diagram:
   kind: frontend
   stack: React

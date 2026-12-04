@@ -4,7 +4,7 @@ resource "github_repository_file" "build_workflow" {
   repository          = github_repository.service.name
   branch              = "main"
   file                = ".github/workflows/${each.value.filename}"
-  content             = file("${local.workflow_templates_dir_path}/${each.value.filename}")
+  content             = file("${local.workflow_templates_dir_path}/${each.value.template}")
   commit_message      = each.value.commit_message
   overwrite_on_create = true
 

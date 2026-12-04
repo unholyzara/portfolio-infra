@@ -4,6 +4,9 @@ repository-info:
   deployable: true
   visibility: public
 subdomain: null
+frontend:
+  build_dir: dist/portfolio-frontend/browser
+  node_version: "24"
 diagram:
   kind: frontend
   stack: Angular

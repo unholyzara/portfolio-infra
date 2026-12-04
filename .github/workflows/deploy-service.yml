@@ -109,7 +109,7 @@ jobs:
               with config_file.open(encoding="utf-8") as source:
                   config = yaml.safe_load(source) or {}
               repository_info = config.get("repository-info", {})
-              if repository_info.get("deployable") is True:
+              if repository_info.get("deployable") is True and not config.get("frontend"):
                   available.append(config_file.parent.name)
           service_input = os.environ["SERVICE_INPUT"]
           selected = available if not service_input else [name.strip() for name in service_input.split(",")]

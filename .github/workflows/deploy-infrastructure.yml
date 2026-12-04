@@ -157,8 +157,10 @@ jobs:
 
   apply-persistent:
     name: Apply Persistent (${{ inputs.environment }})
-    needs: [approve-plans]
-    if: ${{ inputs.stack != 'infrastructure' }}
+    # Must run after the infrastructure apply: it removes the legacy A records that
+    # persistent replaces with CloudFront aliases (same names)
+    needs: [approve-plans, apply-infrastructure]
+    if: ${{ !failure() && !cancelled() && inputs.stack != 'infrastructure' }}
     runs-on: ubuntu-latest
     defaults:
       run:

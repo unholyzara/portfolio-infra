@@ -1,10 +1,11 @@
 locals {
-  frontend_domain = var.subdomain != null ? "${var.subdomain}.${var.root_domain}" : var.root_domain
+  site_domain = var.subdomain != null ? "${var.subdomain}.${var.root_domain}" : var.root_domain
 }
 
-resource "aws_route53_record" "frontend" {
+# Origin used by CloudFront for the dynamic paths (/api, /diagram)
+resource "aws_route53_record" "origin" {
   zone_id = data.aws_route53_zone.main.zone_id
-  name    = local.frontend_domain
+  name    = "origin.${local.site_domain}"
   type    = "A"
   ttl     = 300
   records = [var.ec2_public_ip]

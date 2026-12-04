@@ -50,6 +50,8 @@ try:
 except FileNotFoundError:
     service_config = {}
 repository_info = service_config.get("repository-info")
+if service_config.get("frontend"):
+    fail(f"{service_name} is a frontend site: use the deploy-frontend workflow")
 if not service or repository_info.get("deployable") is not True:
     fail(f"Unknown or non-deployable service: {service_name}")
 if not str(service.get("image", "")).startswith("${ECR_REGISTRY}/"):

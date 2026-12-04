@@ -17,6 +17,25 @@ locals {
     if try(lmb["backup"], false)
   }
 
+  frontend_sites = {
+    for name, site in local.services_data :
+    name => site
+    if try(site["frontend"], null) != null
+  }
+
+  site_domain   = var.subdomain != null ? "${var.subdomain}.${var.root_domain}" : var.root_domain
+  origin_domain = "origin.${local.site_domain}"
+
+  frontend_hosts = {
+    for name, site in local.frontend_sites :
+    name => try(site["subdomain"], null) != null ? "${site["subdomain"]}.${local.site_domain}" : local.site_domain
+  }
+
+  frontend_aliases = {
+    for name, host in local.frontend_hosts :
+    name => try(local.frontend_sites[name]["subdomain"], null) == null ? [host, "www.${host}"] : [host]
+  }
+
   shared_secrets_file = yamldecode(file("${path.module}/../../config/secrets.yml"))
   ssm_parameters      = local.shared_secrets_file
 }

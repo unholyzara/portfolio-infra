@@ -1,0 +1,350 @@
+name: Deploy frontend site
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Comma-separated frontend service names (empty = all frontend services)"
+        type: string
+        required: false
+      to_environment:
+        description: "Target environment"
+        type: choice
+        options: [beta, prd]
+        required: true
+      from_environment:
+        description: "Copy the deployed build tag from this environment"
+        type: string
+        required: false
+      image_tag:
+        description: "Build tag to deploy (empty = latest published build)"
+        type: string
+        required: false
+      dry_run:
+        description: "Dry run"
+        type: boolean
+        default: true
+
+env:
+  AWS_REGION: eu-south-1
+  ARTIFACT_BUCKET: portfolio-artifacts-s3
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.inputs.outputs.services }}
+      to_environment: ${{ steps.inputs.outputs.to_environment }}
+      from_environment: ${{ steps.inputs.outputs.from_environment }}
+      image_tag: ${{ steps.inputs.outputs.image_tag }}
+      dry_run: ${{ steps.inputs.outputs.dry_run }}
+    steps:
+      - name: Checkout portfolio-infra
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install YAML parser
+        run: python -m pip install --quiet PyYAML
+
+      - name: Resolve and validate inputs
+        id: inputs
+        env:
+          INPUT_SERVICE: ${{ inputs.service }}
+          INPUT_TO_ENVIRONMENT: ${{ inputs.to_environment }}
+          INPUT_FROM_ENVIRONMENT: ${{ inputs.from_environment }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          [[ "${INPUT_TO_ENVIRONMENT}" =~ ^(beta|prd)$ ]] || { echo "Invalid to_environment" >&2; exit 1; }
+          [[ -z "${INPUT_FROM_ENVIRONMENT}" || "${INPUT_FROM_ENVIRONMENT}" =~ ^(beta|prd)$ ]] || { echo "Invalid from_environment" >&2; exit 1; }
+          [[ -z "${INPUT_IMAGE_TAG}" || "${INPUT_IMAGE_TAG}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid build tag" >&2; exit 1; }
+          if [ -n "${INPUT_FROM_ENVIRONMENT}" ] && [ -n "${INPUT_IMAGE_TAG}" ]; then
+            echo "Specify either from_environment or image_tag, not both" >&2
+            exit 1
+          fi
+          [[ "${INPUT_DRY_RUN}" =~ ^(true|false)$ ]] || { echo "Invalid dry_run value" >&2; exit 1; }
+
+          SERVICES=$(SERVICE_INPUT="${INPUT_SERVICE}" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          import yaml
+
+          available = []
+          for config_file in sorted(Path("services").glob("*/config.yml")):
+              with config_file.open(encoding="utf-8") as source:
+                  config = yaml.safe_load(source) or {}
+              repository_info = config.get("repository-info", {})
+              if repository_info.get("deployable") is True and config.get("static"):
+                  available.append(config_file.parent.name)
+          service_input = os.environ["SERVICE_INPUT"]
+          selected = available if not service_input else [name.strip() for name in service_input.split(",")]
+          if any(not name for name in selected):
+              sys.exit("Service list contains an empty name")
+          duplicates = sorted({name for name in selected if selected.count(name) > 1})
+          if duplicates:
+              sys.exit("Duplicate services: " + ", ".join(duplicates))
+          invalid = [name for name in selected if name not in available]
+          if invalid:
+              sys.exit("Unknown or non-static service: " + ", ".join(invalid))
+          print(json.dumps(selected))
+          PY
+          )
+
+          {
+            echo "services=${SERVICES}"
+            echo "to_environment=${INPUT_TO_ENVIRONMENT}"
+            echo "from_environment=${INPUT_FROM_ENVIRONMENT}"
+            echo "image_tag=${INPUT_IMAGE_TAG}"
+            echo "dry_run=${INPUT_DRY_RUN}"
+          } >> "$GITHUB_OUTPUT"
+
+  plan:
+    name: Plan ${{ matrix.service }} (${{ needs.prepare.outputs.to_environment }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        service: ${{ fromJson(needs.prepare.outputs.services) }}
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve build tag
+        id: tag
+        env:
+          SERVICE: ${{ matrix.service }}
+          FROM_ENVIRONMENT: ${{ needs.prepare.outputs.from_environment }}
+          INPUT_IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
+        run: |
+          TAG="${INPUT_IMAGE_TAG}"
+          if [ -n "${FROM_ENVIRONMENT}" ]; then
+            TAG=$(aws ssm get-parameter \
+              --name "/portfolio/${FROM_ENVIRONMENT}/deploy/${SERVICE}" \
+              --query Parameter.Value \
+              --output text)
+          elif [ -z "${TAG}" ]; then
+            LATEST_KEY=$(aws s3api list-objects-v2 \
+              --bucket "${ARTIFACT_BUCKET}" \
+              --prefix "${SERVICE}/releases/" \
+              --query "sort_by(Contents, &LastModified)[-1].Key" \
+              --output text)
+            [ "${LATEST_KEY}" != "None" ] && TAG="${LATEST_KEY##*/}"
+          fi
+          [ -n "${TAG}" ] && [ "${TAG}" != "None" ] || {
+            echo "No published build found for ${SERVICE}" >&2
+            exit 1
+          }
+          [[ "${TAG}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid build tag" >&2; exit 1; }
+          echo "image_tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify build exists
+        env:
+          SERVICE: ${{ matrix.service }}
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+        run: |
+          aws s3api head-object \
+            --bucket "${ARTIFACT_BUCKET}" \
+            --key "${SERVICE}/releases/${IMAGE_TAG}" > /dev/null || {
+              echo "Build ${IMAGE_TAG} of ${SERVICE} not found (expired or never completed)" >&2
+              exit 1
+            }
+
+      - name: Resolve target bucket and distribution
+        id: target
+        env:
+          SERVICE: ${{ matrix.service }}
+          TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
+        run: |
+          BUCKET=$(aws ssm get-parameter \
+            --name "/portfolio/${TO_ENVIRONMENT}/static/${SERVICE}/bucket" \
+            --query Parameter.Value --output text)
+          DISTRIBUTION_ID=$(aws ssm get-parameter \
+            --name "/portfolio/${TO_ENVIRONMENT}/static/${SERVICE}/distribution-id" \
+            --query Parameter.Value --output text)
+          echo "bucket=${BUCKET}" >> "$GITHUB_OUTPUT"
+          echo "distribution_id=${DISTRIBUTION_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Read current build tag
+        id: old-tag
+        env:
+          SERVICE: ${{ matrix.service }}
+          TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
+        run: |
+          OLD_TAG=$(aws ssm get-parameter \
+            --name "/portfolio/${TO_ENVIRONMENT}/deploy/${SERVICE}" \
+            --query Parameter.Value \
+            --output text 2>/dev/null || true)
+          [ "${OLD_TAG}" != "None" ] || OLD_TAG=""
+          echo "image_tag=${OLD_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Save deployment plan
+        env:
+          SERVICE: ${{ matrix.service }}
+          TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          OLD_IMAGE_TAG: ${{ steps.old-tag.outputs.image_tag }}
+          BUCKET: ${{ steps.target.outputs.bucket }}
+          DISTRIBUTION_ID: ${{ steps.target.outputs.distribution_id }}
+        run: |
+          mkdir -p deployment-plan
+          jq -n \
+            --arg service "${SERVICE}" \
+            --arg environment "${TO_ENVIRONMENT}" \
+            --arg image_tag "${IMAGE_TAG}" \
+            --arg old_image_tag "${OLD_IMAGE_TAG}" \
+            --arg bucket "${BUCKET}" \
+            --arg distribution_id "${DISTRIBUTION_ID}" \
+            '{service: $service, environment: $environment, image_tag: $image_tag, old_image_tag: $old_image_tag, bucket: $bucket, distribution_id: $distribution_id}' \
+            > deployment-plan/plan.json
+
+      - name: Upload deployment plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-plan-${{ needs.prepare.outputs.to_environment }}-${{ matrix.service }}
+          path: deployment-plan/plan.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Report build tag plan
+        env:
+          SERVICE: ${{ matrix.service }}
+          TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
+          OLD_IMAGE_TAG: ${{ steps.old-tag.outputs.image_tag }}
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          BUCKET: ${{ steps.target.outputs.bucket }}
+        run: |
+          {
+            echo "### Static site plan"
+            echo
+            echo "| Service | Environment | Bucket | Previous tag | Planned tag |"
+            echo "| --- | --- | --- | --- | --- |"
+            echo "| ${SERVICE} | ${TO_ENVIRONMENT} | \`${BUCKET}\` | \`${OLD_IMAGE_TAG:-unset}\` | \`${IMAGE_TAG}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  approve:
+    name: Approve production deploy
+    needs: [prepare, plan]
+    if: needs.prepare.outputs.to_environment == 'prd' && needs.prepare.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.prepare.outputs.to_environment }}
+    steps:
+      - name: Approval gate
+        run: echo "Production deploy approved"
+
+  deploy:
+    name: Deploy ${{ matrix.service }} (${{ needs.prepare.outputs.to_environment }})
+    needs: [prepare, plan, approve]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.plan.result == 'success' &&
+      needs.prepare.outputs.dry_run == 'false' &&
+      (needs.approve.result == 'success' || needs.approve.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        service: ${{ fromJson(needs.prepare.outputs.services) }}
+    steps:
+      - name: Download deployment plan
+        uses: actions/download-artifact@v4
+        with:
+          name: static-plan-${{ needs.prepare.outputs.to_environment }}-${{ matrix.service }}
+          path: deployment-plan
+
+      - name: Read deployment plan
+        id: plan
+        run: |
+          for key in service image_tag old_image_tag bucket distribution_id; do
+            echo "${key}=$(jq -r ".${key}" deployment-plan/plan.json)" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync build to the site bucket
+        env:
+          SERVICE: ${{ steps.plan.outputs.service }}
+          IMAGE_TAG: ${{ steps.plan.outputs.image_tag }}
+          BUCKET: ${{ steps.plan.outputs.bucket }}
+        run: |
+          SOURCE="s3://${ARTIFACT_BUCKET}/${SERVICE}/builds/${IMAGE_TAG}/"
+          TARGET="s3://${BUCKET}/"
+          IMMUTABLE=(--include "*.js" --include "*.mjs" --include "*.css" --include "*.woff" --include "*.woff2" \
+            --include "*.ttf" --include "*.eot" --include "*.svg" --include "*.png" --include "*.jpg" --include "*.webp")
+
+          # Hashed assets first (long cache, never deleted so open sessions keep working),
+          # then everything else (index.html, favicon, ...) with revalidation and pruning
+          aws s3 sync "${SOURCE}" "${TARGET}" --only-show-errors \
+            --exclude "*" "${IMMUTABLE[@]}" \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 sync "${SOURCE}" "${TARGET}" --only-show-errors --delete \
+            --exclude "*.js" --exclude "*.mjs" --exclude "*.css" --exclude "*.woff" --exclude "*.woff2" \
+            --exclude "*.ttf" --exclude "*.eot" --exclude "*.svg" --exclude "*.png" --exclude "*.jpg" --exclude "*.webp" \
+            --cache-control "no-cache"
+
+      - name: Invalidate CloudFront cache
+        env:
+          DISTRIBUTION_ID: ${{ steps.plan.outputs.distribution_id }}
+        run: |
+          INVALIDATION_ID=$(aws cloudfront create-invalidation \
+            --distribution-id "${DISTRIBUTION_ID}" \
+            --paths "/*" \
+            --query Invalidation.Id \
+            --output text)
+          aws cloudfront wait invalidation-completed \
+            --distribution-id "${DISTRIBUTION_ID}" \
+            --id "${INVALIDATION_ID}"
+
+      - name: Record deployed tag in SSM
+        env:
+          SERVICE: ${{ steps.plan.outputs.service }}
+          IMAGE_TAG: ${{ steps.plan.outputs.image_tag }}
+          TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
+        run: |
+          aws ssm put-parameter \
+            --name "/portfolio/${TO_ENVIRONMENT}/deploy/${SERVICE}" \
+            --type String \
+            --value "${IMAGE_TAG}" \
+            --overwrite
+
+      - name: Summary
+        env:
+          SERVICE: ${{ steps.plan.outputs.service }}
+          TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
+          FROM_ENVIRONMENT: ${{ needs.prepare.outputs.from_environment }}
+          IMAGE_TAG: ${{ steps.plan.outputs.image_tag }}
+          OLD_IMAGE_TAG: ${{ steps.plan.outputs.old_image_tag }}
+          BUCKET: ${{ steps.plan.outputs.bucket }}
+        run: |
+          {
+            echo "### Deploy static site"
+            echo "- service: \`${SERVICE}\`"
+            echo "- target environment: \`${TO_ENVIRONMENT}\`"
+            [ -z "${FROM_ENVIRONMENT}" ] || echo "- source environment: \`${FROM_ENVIRONMENT}\`"
+            echo "- build tag: \`${IMAGE_TAG}\`"
+            echo "- bucket: \`${BUCKET}\`"
+            [ -z "${OLD_IMAGE_TAG}" ] || echo "- rollback: re-run with image_tag \`${OLD_IMAGE_TAG}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

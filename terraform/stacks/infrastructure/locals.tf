@@ -15,7 +15,7 @@ locals {
   subdomains = {
     for name, service in local.services_data :
     name => service["subdomain"]
-    if try(service["subdomain"], null) != null
+    if try(service["subdomain"], null) != null && try(service["frontend"], null) == null
   }
 
   shared_secrets_file = yamldecode(file("${path.module}/../../config/secrets.yml"))
