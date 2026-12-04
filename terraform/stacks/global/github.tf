@@ -8,7 +8,7 @@ module "service_gh_repository" {
   visibility           = each.value.visibility
   aws_region           = data.aws_region.current.name
   github_token         = var.github_token
-  deploy_role_arn      = data.aws_iam_role.deploy.arn
+  deploy_role_arn      = aws_iam_role.deploy.arn
   ecr_repo_url         = module.ecr_service[each.key].ecr_url
   infra_repo_full_name = "${var.github_org}/${var.infra_repo_name}"
   deploy_service       = each.key
@@ -24,7 +24,7 @@ module "frontends_gh_repository" {
   visibility           = each.value.visibility
   aws_region           = data.aws_region.current.name
   github_token         = var.github_token
-  deploy_role_arn      = data.aws_iam_role.deploy.arn
+  deploy_role_arn      = aws_iam_role.deploy.arn
   infra_repo_full_name = "${var.github_org}/${var.infra_repo_name}"
   deploy_service       = each.key
   is_frontend          = true
@@ -45,9 +45,15 @@ module "lambda_gh_repository" {
   visibility           = each.value.visibility
   aws_region           = data.aws_region.current.name
   github_token         = var.github_token
-  deploy_role_arn      = data.aws_iam_role.deploy.arn
+  deploy_role_arn      = aws_iam_role.deploy.arn
   ecr_repo_url         = module.ecr_lambda[each.key].ecr_url
   infra_repo_full_name = "${var.github_org}/${var.infra_repo_name}"
   deploy_service       = each.key
   is_lambda            = true
+}
+
+resource "github_actions_secret" "infra_deploy_role_arn" {
+  repository  = var.infra_repo_name
+  secret_name = "AWS_DEPLOY_ROLE_ARN"
+  value       = aws_iam_role.deploy.arn
 }
