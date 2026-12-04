@@ -5,6 +5,22 @@ resource "aws_cloudfront_origin_access_control" "frontend" {
   signing_protocol                  = "sigv4"
 }
 
+resource "aws_cloudfront_function" "spa_rewrite" {
+  name    = "${var.project_name}-${var.environment}-${var.name}-spa-rewrite"
+  runtime = "cloudfront-js-2.0"
+  publish = true
+  code    = <<-JS
+    function handler(event) {
+      var request = event.request;
+      var uri = request.uri;
+      if (uri.indexOf('.', uri.lastIndexOf('/')) === -1) {
+        request.uri = '/index.html';
+      }
+      return request;
+    }
+  JS
+}
+
 resource "aws_cloudfront_response_headers_policy" "frontend" {
   name = "${var.project_name}-${var.environment}-${var.name}"
 
@@ -124,7 +140,7 @@ resource "aws_cloudfront_distribution" "frontend" {
   }
 
   viewer_certificate {
-    acm_certificate_arn      = aws_acm_certificate_validation.frontend.certificate_arn
+    acm_certificate_arn      = var.certificate_arn
     ssl_support_method       = "sni-only"
     minimum_protocol_version = "TLSv1.2_2021"
   }
@@ -136,16 +152,10 @@ resource "aws_cloudfront_distribution" "frontend" {
 }
 
 resource "aws_route53_record" "frontend_a" {
-  for_each = {
-    for item in flatten([
-      for name, aliases in local.frontend_aliases : [
-        for alias in aliases : { key = "${name}/${alias}", name = name, alias = alias }
-      ]
-    ]) : item.key => item
-  }
+  for_each = toset(local.frontend_aliases)
 
   zone_id         = data.aws_route53_zone.main.zone_id
-  name            = each.value.alias
+  name            = each.value
   type            = "A"
   allow_overwrite = true
 
@@ -157,16 +167,16 @@ resource "aws_route53_record" "frontend_a" {
 }
 
 resource "aws_route53_record" "frontend_aaaa" {
-  for_each = aws_route53_record.frontend_a
+  for_each = toset(local.frontend_aliases)
 
   zone_id         = data.aws_route53_zone.main.zone_id
-  name            = var.name
+  name            = each.value
   type            = "AAAA"
   allow_overwrite = true
 
   alias {
-    name                   = one(each.value.alias).name
-    zone_id                = one(each.value.alias).zone_id
+    name                   = aws_cloudfront_distribution.frontend.domain_name
+    zone_id                = aws_cloudfront_distribution.frontend.hosted_zone_id
     evaluate_target_health = false
   }
 }

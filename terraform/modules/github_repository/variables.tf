@@ -23,7 +23,8 @@ variable "deploy_role_arn" {
 }
 
 variable "ecr_repo_url" {
-  type = string
+  type    = string
+  default = ""
 }
 
 variable "infra_repo_full_name" {

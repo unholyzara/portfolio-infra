@@ -9,5 +9,7 @@ module "frontend" {
   root_domain  = var.root_domain
   site_domain  = local.site_domain
   subdomain    = try(each.value["subdomain"], null)
-  private      = each.value["private"]
+  private      = try(each.value["frontend"].private, false)
+
+  certificate_arn = aws_acm_certificate_validation.frontend.certificate_arn
 }

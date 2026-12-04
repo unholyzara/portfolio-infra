@@ -81,7 +81,7 @@ jobs:
               with config_file.open(encoding="utf-8") as source:
                   config = yaml.safe_load(source) or {}
               repository_info = config.get("repository-info", {})
-              if repository_info.get("deployable") is True and config.get("static"):
+              if repository_info.get("deployable") is True and config.get("frontend"):
                   available.append(config_file.parent.name)
           service_input = os.environ["SERVICE_INPUT"]
           selected = available if not service_input else [name.strip() for name in service_input.split(",")]
@@ -92,7 +92,7 @@ jobs:
               sys.exit("Duplicate services: " + ", ".join(duplicates))
           invalid = [name for name in selected if name not in available]
           if invalid:
-              sys.exit("Unknown or non-static service: " + ", ".join(invalid))
+              sys.exit("Unknown or non-frontend service: " + ", ".join(invalid))
           print(json.dumps(selected))
           PY
           )
@@ -171,10 +171,10 @@ jobs:
           TO_ENVIRONMENT: ${{ needs.prepare.outputs.to_environment }}
         run: |
           BUCKET=$(aws ssm get-parameter \
-            --name "/portfolio/${TO_ENVIRONMENT}/static/${SERVICE}/bucket" \
+            --name "/portfolio/${TO_ENVIRONMENT}/frontend/${SERVICE}/bucket" \
             --query Parameter.Value --output text)
           DISTRIBUTION_ID=$(aws ssm get-parameter \
-            --name "/portfolio/${TO_ENVIRONMENT}/static/${SERVICE}/distribution-id" \
+            --name "/portfolio/${TO_ENVIRONMENT}/frontend/${SERVICE}/distribution-id" \
             --query Parameter.Value --output text)
           echo "bucket=${BUCKET}" >> "$GITHUB_OUTPUT"
           echo "distribution_id=${DISTRIBUTION_ID}" >> "$GITHUB_OUTPUT"
@@ -215,7 +215,7 @@ jobs:
       - name: Upload deployment plan
         uses: actions/upload-artifact@v4
         with:
-          name: static-plan-${{ needs.prepare.outputs.to_environment }}-${{ matrix.service }}
+          name: frontend-plan-${{ needs.prepare.outputs.to_environment }}-${{ matrix.service }}
           path: deployment-plan/plan.json
           if-no-files-found: error
           retention-days: 1
@@ -268,7 +268,7 @@ jobs:
       - name: Download deployment plan
         uses: actions/download-artifact@v4
         with:
-          name: static-plan-${{ needs.prepare.outputs.to_environment }}-${{ matrix.service }}
+          name: frontend-plan-${{ needs.prepare.outputs.to_environment }}-${{ matrix.service }}
           path: deployment-plan
 
       - name: Read deployment plan
@@ -340,7 +340,7 @@ jobs:
           BUCKET: ${{ steps.plan.outputs.bucket }}
         run: |
           {
-            echo "### Deploy static site"
+            echo "### Deploy frontend site"
             echo "- service: \`${SERVICE}\`"
             echo "- target environment: \`${TO_ENVIRONMENT}\`"
             [ -z "${FROM_ENVIRONMENT}" ] || echo "- source environment: \`${FROM_ENVIRONMENT}\`"

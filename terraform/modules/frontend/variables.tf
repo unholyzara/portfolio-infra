@@ -25,5 +25,12 @@ variable "subdomain" {
 }
 
 variable "private" {
-  type = bool
+  description = "Adds noindex and frame-deny headers (backoffice)."
+  type        = bool
+  default     = false
+}
+
+variable "certificate_arn" {
+  description = "Validated ACM certificate (us-east-1) covering the site aliases."
+  type        = string
 }
