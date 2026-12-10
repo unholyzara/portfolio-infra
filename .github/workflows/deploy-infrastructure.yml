@@ -257,22 +257,24 @@ jobs:
 
           aws ec2 wait instance-status-ok --instance-ids "${INSTANCE_ID}"
 
+          COMMAND_ID=""
           for _ in $(seq 1 30); do
-            PING="$(aws ssm describe-instance-information \
-              --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
-              --query 'InstanceInformationList[0].PingStatus' \
-              --output text 2>/dev/null || true)"
-            [[ "${PING}" == "Online" ]] && break
+            if COMMAND_ID="$(aws ssm send-command \
+              --instance-ids "${INSTANCE_ID}" \
+              --document-name AWS-RunShellScript \
+              --parameters "${PARAMETERS}" \
+              --query Command.CommandId \
+              --output text 2>/tmp/ssm-send.err)"; then
+              break
+            fi
+            if ! grep -q InvalidInstanceId /tmp/ssm-send.err; then
+              cat /tmp/ssm-send.err >&2
+              exit 1
+            fi
+            COMMAND_ID=""
             sleep 10
           done
-          [[ "${PING:-}" == "Online" ]] || { echo "SSM agent not online on ${INSTANCE_ID}"; exit 1; }
-
-          COMMAND_ID="$(aws ssm send-command \
-            --instance-ids "${INSTANCE_ID}" \
-            --document-name AWS-RunShellScript \
-            --parameters "${PARAMETERS}" \
-            --query Command.CommandId \
-            --output text)"
+          [[ -n "${COMMAND_ID}" ]] || { echo "SSM agent not reachable on ${INSTANCE_ID}"; cat /tmp/ssm-send.err >&2; exit 1; }
 
           STATUS="Pending"
           for _ in $(seq 1 120); do
