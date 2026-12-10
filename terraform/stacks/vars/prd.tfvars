@@ -1,3 +1,3 @@
 environment   = "prd"
 autodestroy   = false
-instance_type = "t4g.small"
+instance_type = "t4g.micro"
