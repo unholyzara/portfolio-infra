@@ -31,6 +31,10 @@ on:
   repository_dispatch:
     types: [deploy-service]
 
+concurrency:
+  group: deploy-${{ inputs.to_environment || github.event.client_payload.to_environment }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
