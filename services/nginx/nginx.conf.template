@@ -37,7 +37,6 @@ http {
         include /etc/nginx/ssl.conf;
         include /etc/nginx/security-headers.conf;
 
-        set $frontend_upstream http://frontend:80;
         set $api_upstream      http://api:8000;
 
         location = /diagram/architecture.json {
@@ -47,15 +46,9 @@ http {
             include /etc/nginx/security-headers.conf;
         }
 
-        # Frontend Angular (SPA)
+        # Frontend is served by CloudFront + S3; this host is only the origin for /api and /diagram
         location / {
-            proxy_pass         $frontend_upstream;
-            proxy_set_header   Host $host;
-            proxy_set_header   X-Real-IP $remote_addr;
-            proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header   X-Forwarded-Proto $scheme;
-            proxy_connect_timeout 5s;
-            proxy_read_timeout    30s;
+            return 404;
         }
 
         # Backend API Django
@@ -91,15 +84,10 @@ http {
         include /etc/nginx/ssl.conf;
         include /etc/nginx/security-headers.conf;
 
-        set $admin_upstream http://admin:80;
         set $api_upstream   http://api:8000;
 
         location / {
-            proxy_pass         $admin_upstream;
-            proxy_set_header   Host $host;
-            proxy_set_header   X-Real-IP $remote_addr;
-            proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header   X-Forwarded-Proto $scheme;
+            return 404;
         }
 
         location /api/ {
