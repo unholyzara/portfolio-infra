@@ -121,7 +121,7 @@ jobs:
   apply-infrastructure:
     name: Apply infrastructure (${{ inputs.environment }})
     needs: [approve-plans]
-    if: ${{ inputs.stack != 'persistent' }}
+    if: ${{ !failure() && !cancelled() && inputs.stack != 'persistent' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -193,7 +193,7 @@ jobs:
   ensure-cert:
     name: Ensure TLS certificate (${{ inputs.environment }})
     needs: [apply-infrastructure, apply-persistent]
-    if: ${{ inputs.stack != 'persistent' && !failure() && !cancelled() }}
+    if: ${{ !failure() && !cancelled() && inputs.stack != 'persistent' && needs.apply-infrastructure.result == 'success' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -224,6 +224,7 @@ jobs:
           set -euo pipefail
 
           INSTANCE_ID="$(terraform output -raw instance_id)"
+          [[ "${INSTANCE_ID}" =~ ^i-[0-9a-f]+$ ]] || { echo "Invalid instance_id in state: '${INSTANCE_ID}'"; exit 1; }
 
           if [[ "${ENVIRONMENT}" == "prd" ]]; then
             DOMAIN="${ROOT_DOMAIN}"
