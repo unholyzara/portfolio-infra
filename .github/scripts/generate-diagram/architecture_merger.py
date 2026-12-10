@@ -4,7 +4,7 @@ from pathlib import Path
 
 # Deployment host -> (terraform module, resource type) of the node that runs containers.
 DEPLOYMENT_HOSTS = {
-    "ec2": ("ec2", "aws_spot_instance_request"),
+    "ec2": ("ec2", "aws_instance"),
 }
 
 

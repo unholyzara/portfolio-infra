@@ -3,7 +3,7 @@ output "public_ip" {
 }
 
 output "instance_id" {
-  value = aws_spot_instance_request.main.spot_instance_id
+  value = aws_instance.main.id
 }
 
 output "ec2_role_id" {
